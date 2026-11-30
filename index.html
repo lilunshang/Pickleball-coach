@@ -426,6 +426,21 @@
   <div id="c_list"></div>
   <button class="ghost" id="btnAllPresent" type="button">未選的學員全部設為出席</button>
   <div class="summary" id="c_summary"></div>
+  <!-- v4.21：專項課現場報名（不在名單上的人） -->
+  <div class="card hidden" id="w_card" style="margin-top:14px">
+    <h2>現場報名（不在名單上的人）</h2>
+    <div class="hint" id="w_hint" style="margin:-4px 0 10px"></div>
+    <div id="w_list"></div>
+    <div class="row2">
+      <div class="field"><label class="title" for="w_n">人數</label><input type="number" id="w_n" inputmode="numeric" min="1" max="20" placeholder="例：2"></div>
+      <div class="field"><label class="title" for="w_amt">實收金額</label><input type="number" id="w_amt" inputmode="numeric" min="0" placeholder="沒收到填 0"></div>
+    </div>
+    <div class="field"><label class="title">收款方式</label><div class="chips" id="w_method"></div></div>
+    <div class="field hidden" id="w_last5_f"><label class="title" for="w_last5">帳號末五碼（轉帳，選填）</label><input type="text" id="w_last5" inputmode="numeric" maxlength="5"></div>
+    <div class="field"><label class="title" for="w_note">備註（選填）</label><input type="text" id="w_note" maxlength="150" placeholder="例：朋友介紹、匹客城"></div>
+    <div class="error-text" id="w_error" style="margin:0 0 8px"></div>
+    <button class="ghost" id="btnWalkin" type="button">登記現場報名</button>
+  </div>
   <div class="bar"><div class="bar-inner"><button class="primary" id="btnConfirm" type="button">確認上課</button></div></div>
 </main>
 
@@ -1600,9 +1615,10 @@ function renderConfirm(sessionId, back, d) {
     confirmPage.rows.push({ id: st.id, chips: chips, box: box });
     list.appendChild(box);
   });
+  renderWalkin(d.walkin); // v4.21
   $('btnAllPresent').classList.toggle('hidden', !d.students.length);
   $('btnConfirm').textContent = d.state === 'edit' ? '儲存修改' : '確認上課';
-  $('btnConfirm').disabled = !d.students.length;
+  $('btnConfirm').disabled = !d.students.length && !(d.walkin && d.walkin.on); // v4.21：專項課名單 0 人也能確認上課（只有現場報名的人）
   updateSummary();
   setBack(confirmPage.back);
   show('viewConfirm', d.state === 'edit' ? '修改點名' : '確認上課');
@@ -1651,6 +1667,54 @@ $('btnConfirm').addEventListener('click', async () => {
   const m = r.data.summary;
   showDone(r.data.isNew ? '已確認上課' : '已儲存修改',
     '出席 ' + m.出席 + '・請假 ' + m.請假 + '・缺席 ' + m.缺席 + '，共扣 ' + m.扣堂 + ' 堂。', next);
+});
+
+// ================================================================
+// v4.21：專項課現場報名
+// ================================================================
+const walkinPage = { submissionId: newId(), data: null };
+function walkinMoney(n) { return 'NT$' + Math.round(Number(n) || 0).toLocaleString('en-US'); }
+function renderWalkin(w) {
+  walkinPage.data = w || null;
+  const on = !!(w && w.on);
+  $('w_card').classList.toggle('hidden', !on);
+  if (!on) return;
+  $('w_hint').textContent = '不在上面名單、當天才來上課的人：填人數和實際收到的錢（每人 ' + walkinMoney(w.fee) + '）。現金請照常交回公司；營運對帳確認後才算入帳。填錯可以刪掉重填。';
+  const list = $('w_list');
+  list.innerHTML = '';
+  (w.list || []).forEach((x) => {
+    const line = x.n + ' 人・應收 ' + walkinMoney(x.due) + '・實收 ' + walkinMoney(x.paid) + (x.method ? '（' + x.method + '）' : '') + (x.paid < x.due ? '・差 ' + walkinMoney(x.due - x.paid) : '') + (x.note ? '・' + x.note : '');
+    const del = x.mine && (!x.status || x.status === '待確認') ? el('button', { class: 'ghost', type: 'button', text: '刪除', onclick: () => walkinDelete(x.id) }) : el('span', { class: 'hint', text: x.status || '' });
+    list.appendChild(el('div', { class: 'att' }, [el('div', { class: 'att-top' }, [el('span', { class: 'att-name', text: line }), del])]));
+  });
+  renderChips($('w_method'), 'w_method', w.methods || [], ['現金'], 'radio');
+  $('w_method').onchange = () => $('w_last5_f').classList.toggle('hidden', checked($('w_method'))[0] !== '轉帳');
+  $('w_last5_f').classList.add('hidden');
+  ['w_n', 'w_amt', 'w_last5', 'w_note'].forEach((k) => ($(k).value = ''));
+  $('w_error').textContent = '';
+}
+async function walkinDelete(id) {
+  if (!confirm('刪除這筆現場報名？')) return;
+  const r = await send($('btnWalkin'), { action: 'walkinDelete', sessionId: confirmPage.sessionId, id: id, submissionId: newId() });
+  walkinAfter(r);
+}
+function walkinAfter(r) {
+  if (!r.ok) { $('w_error').textContent = r.message; return; }
+  forget(['c:' + confirmPage.sessionId]);
+  store.del('v:c:' + confirmPage.sessionId);
+  renderWalkin(r.data.walkin);
+  banner('c_banner', r.data.message, false);
+}
+$('btnWalkin').addEventListener('click', async () => {
+  const n = Number($('w_n').value);
+  const amt = $('w_amt').value === '' ? '' : Number($('w_amt').value);
+  if (!(n >= 1)) { $('w_error').textContent = '請填人數'; return; }
+  if (amt === '') { $('w_error').textContent = '請填實收金額（沒收到填 0）'; return; }
+  const method = checked($('w_method'))[0] || '';
+  if (amt > 0 && !method) { $('w_error').textContent = '請選收款方式'; return; }
+  const r = await send($('btnWalkin'), { action: 'walkinSave', sessionId: confirmPage.sessionId, n: n, received: amt, method: method, last5: $('w_last5').value.trim(), note: $('w_note').value.trim(), submissionId: walkinPage.submissionId });
+  if (r.ok) walkinPage.submissionId = newId();
+  walkinAfter(r);
 });
 
 // ================================================================
