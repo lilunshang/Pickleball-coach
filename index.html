@@ -320,6 +320,12 @@
     <div class="hint" style="margin:-6px 0 12px">教練費、場主費會匯到這個帳戶。同時是教練和場主的人只要填一次，兩邊共用。</div>
     <div id="bankBox"></div>
   </div>
+  <!-- v4.22：應交與繳回（經手的現金要全部繳回公司；在職教練才顯示，打開才讀） -->
+  <div class="card hidden" id="dueCard">
+    <h2>應交與繳回</h2>
+    <div class="hint" style="margin:-6px 0 12px">你收的現金（例如專項課現場報名）都要繳回公司：月底前、最晚次月 5 日，可以分批。繳回後在這裡記錄，主理人確認。教練費另外照付，不互抵。</div>
+    <div id="dueBox"></div>
+  </div>
   <div class="bar"><div class="bar-inner"><button class="primary" id="btnProfile" type="button">送出</button></div></div>
 </main>
 
@@ -1031,6 +1037,7 @@ function renderProfile(d) {
   renderChips($('p_slots'), 'slot', d.slots || [], c.可排課時段);
   banner('profileBanner', PROFILE_STATUS[d.status] || PROFILE_STATUS.new, d.status === 'inactive');
   bankReset(d.status === 'active'); // v4.10
+  dueReset(d.status === 'active'); // v4.22
   $('btnProfile').textContent = d.status === 'new' ? '送出審核' : '儲存修改';
   show('viewProfile', d.status === 'new' ? '填寫教練資料' : '教練資料');
 }
@@ -1082,6 +1089,80 @@ function bankReset(active) {
   $('bankBox').innerHTML = '<button class="ghost" type="button" id="bankOpen">查看／修改匯款帳戶</button>';
   $('bankOpen').onclick = openBank;
   if (app.wantBank && !document.body.classList.contains('stale')) { app.wantBank = false; openBank(); }
+}
+
+// ================================================================
+// v4.22：應交與繳回
+// ================================================================
+const dueState = { ym: '', submissionId: newId() };
+function dueMoney(n) { return 'NT$' + Math.round(Number(n) || 0).toLocaleString('en-US'); }
+function dueReset(active) {
+  $('dueCard').classList.toggle('hidden', !active);
+  if (!active) return;
+  $('dueBox').innerHTML = '<button class="ghost" type="button" id="dueOpen">查看應交與繳回</button>';
+  $('dueOpen').onclick = () => openDue('');
+  if (app.wantDue && !document.body.classList.contains('stale')) { app.wantDue = false; openDue(''); }
+}
+async function openDue(ym) {
+  const box = $('dueBox');
+  box.innerHTML = '<div class="hint">讀取中…</div>';
+  let r;
+  try { r = await callGas({ action: 'dueGet', ym: ym || '' }); } catch (e) { r = { ok: false, message: '連線逾時，請稍後再試' }; }
+  if (!r.ok) {
+    box.innerHTML = '<div class="bk-warn">' + escH(r.message || '讀取失敗') + '</div><button class="ghost" type="button" id="dueOpen">再試一次</button>';
+    $('dueOpen').onclick = () => openDue(ym);
+    return;
+  }
+  drawDue(r);
+  $('dueCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function drawDue(d, msg) {
+  dueState.ym = d.ym;
+  const box = $('dueBox');
+  const tab = (ym, label) => '<button type="button" class="' + (d.ym === ym ? 'primary' : 'ghost') + '" data-ym="' + ym + '">' + label + '</button>';
+  let h = (msg ? '<div class="bk-cur">' + escH(msg) + '</div>' : '') +
+    '<div class="bk-btns" style="margin-bottom:10px">' + tab(d.cur, '本月') + tab(d.prev, '上個月') + '</div>' +
+    '<div class="bk-cur"><div><span class="mut">應交</span> <b>' + dueMoney(d.due) + '</b>' + (d.pickle ? '（現金 ' + dueMoney(d.cash) + '＋匹客城 ' + dueMoney(d.pickle) + '）' : '') + '</div>' +
+    '<div><span class="mut">已繳回</span> <b>' + dueMoney(d.handed) + '</b></div>' +
+    '<div><span class="mut">還要繳</span> <b>' + dueMoney(Math.max(0, d.left)) + '</b></div></div>';
+  if (!d.days.length) h += '<div class="hint" style="margin-bottom:10px">這個月沒有經手現金。</div>';
+  d.days.forEach((x) => {
+    h += '<details class="att" style="margin-bottom:6px"><summary><b>' + escH(x.dateText) + '</b>　' + dueMoney(x.total) + '</summary>' +
+      x.items.map((it) => '<div class="hint" style="margin:4px 0 0 8px">' + escH(it.name) + '・' + escH(it.method) + ' ' + dueMoney(it.amount) + (it.status ? '（' + escH(it.status) + '）' : '') + '</div>').join('') + '</details>';
+  });
+  if (d.hands.length) {
+    h += '<h3 style="margin:14px 0 6px">繳回紀錄</h3>';
+    d.hands.forEach((x) => {
+      h += '<div class="att" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>' + escH(x.dateText + '　' + dueMoney(x.amount) + '・' + x.method + (x.last5 ? ' 末五碼 ' + x.last5 : '') + '・' + x.status) + '</span>' +
+        (x.status === '待確認' ? '<button class="ghost" type="button" data-del="' + escH(x.id) + '">刪除</button>' : '') + '</div>';
+    });
+  }
+  if (d.on) {
+    h += '<h3 style="margin:14px 0 6px">記錄繳回</h3>' +
+      '<div class="row2"><div class="field"><label class="title" for="du_date">日期</label><input type="date" id="du_date" value="' + escH(d.today) + '" max="' + escH(d.today) + '"></div>' +
+      '<div class="field"><label class="title" for="du_amt">金額</label><input type="number" id="du_amt" inputmode="numeric" min="1" value="' + (d.left > 0 ? d.left : '') + '"></div></div>' +
+      '<div class="field"><label class="title" for="du_method">方式</label><select id="du_method">' + d.methods.map((m) => '<option>' + escH(m) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="title" for="du_last5">帳號末五碼（轉帳必填）</label><input type="text" id="du_last5" inputmode="numeric" maxlength="5"></div>' +
+      '<div class="field"><label class="title" for="du_note">備註（選填）</label><input type="text" id="du_note" maxlength="200"></div>' +
+      '<div class="error-text" id="du_err" style="margin:0 0 8px"></div><button class="primary" type="button" id="dueAdd">記錄繳回</button>';
+  }
+  box.innerHTML = h;
+  box.querySelectorAll('[data-ym]').forEach((b) => { b.onclick = () => openDue(b.dataset.ym); });
+  box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('刪除這筆繳回紀錄？')) return;
+    const r = await send(b, { action: 'dueDelete', id: b.dataset.del, submissionId: newId() });
+    if (!r.ok) return toast(r.message);
+    drawDue(r.data, r.data.message);
+  }; });
+  if (d.on) $('dueAdd').onclick = async () => {
+    const data = { action: 'dueAdd', date: $('du_date').value, amount: Number($('du_amt').value), method: $('du_method').value, last5: $('du_last5').value.trim(), note: $('du_note').value.trim(), submissionId: dueState.submissionId };
+    if (!(data.amount > 0)) { $('du_err').textContent = '請填金額'; return; }
+    if (data.method === '轉帳' && !/^\d{5}$/.test(data.last5)) { $('du_err').textContent = '轉帳請填帳號末五碼'; return; }
+    const r = await send($('dueAdd'), data);
+    if (!r.ok) { $('du_err').textContent = r.message; return; }
+    dueState.submissionId = newId();
+    drawDue(r.data, r.data.message);
+  };
 }
 
 async function openBank() {
@@ -1679,7 +1760,7 @@ function renderWalkin(w) {
   const on = !!(w && w.on);
   $('w_card').classList.toggle('hidden', !on);
   if (!on) return;
-  $('w_hint').textContent = '不在上面名單、當天才來上課的人：填人數和實際收到的錢（每人 ' + walkinMoney(w.fee) + '）。現金請照常交回公司；營運對帳確認後才算入帳。填錯可以刪掉重填。';
+  $('w_hint').textContent = '不在上面名單、當天才來上課的人：填人數和實際收到的錢（每人 ' + walkinMoney(w.fee) + '）。收的現金算進「教練資料 → 應交與繳回」，要繳回公司；營運對帳確認後才算入帳。填錯可以刪掉重填。';
   const list = $('w_list');
   list.innerHTML = '';
   (w.list || []).forEach((x) => {
@@ -1897,6 +1978,7 @@ function readParams() {
 function route(params) {
   app.page = params.page || 'profile';
   if (params.sec === 'bank') app.wantBank = true; // v4.10
+  if (params.sec === 'due') app.wantDue = true; // v4.22
   if (app.page === 'journal') {
     if (params.session) openJournalForm(params.session); else openJournalList();
   } else if (app.page === 'roster') {
