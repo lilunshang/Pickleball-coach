@@ -119,6 +119,8 @@
   .prev p { margin: 4px 0 0; white-space: pre-wrap; }
   details.sc { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; }
   details.sc > summary { list-style: none; padding: 12px 14px; cursor: pointer; }
+  div.sc.comp { background: #fff; border: 1px dashed var(--line); border-radius: var(--radius); margin-bottom: 10px; padding: 12px 14px; } /* v4.29：同行訂單 */
+  div.sc.comp .pills { margin-top: 8px; }
   details.sc > summary::-webkit-details-marker { display: none; }
   details.sc[open] > summary { border-bottom: 1px solid var(--green-light); }
   .sc-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -415,6 +417,7 @@
   <div id="r_prev"></div>
   <div class="section-title" id="r_count">學員</div>
   <div id="r_students"></div>
+  <div id="r_comp"></div>
   <div class="bar hidden" id="r_bar"><div class="bar-inner" id="r_barInner">
     <button class="primary" id="btnRosterConfirm" type="button"></button>
     <button class="primary" id="btnRosterJournal" type="button"></button>
@@ -436,6 +439,7 @@
   <div class="card hidden" id="w_card" style="margin-top:14px">
     <h2>現場報名（不在名單上的人）</h2>
     <div class="hint" id="w_hint" style="margin:-4px 0 10px"></div>
+    <div id="w_comp"></div>
     <div id="w_list"></div>
     <div class="row2">
       <div class="field"><label class="title" for="w_n">人數</label><input type="number" id="w_n" inputmode="numeric" min="1" max="20" placeholder="例：2"></div>
@@ -1443,7 +1447,7 @@ function openSchedule(month) {
 /** v4.14：今天以後的課堂人數（與場主排班相同的樣式） */
 function hcBlock(c) {
   if (!c) return null;
-  const n = c.reg + c.makeup;
+  const n = c.reg + c.makeup + (c.comp || 0); // v4.29：含同行
   const pct = c.limit ? Math.min(100, Math.round(n / c.limit * 100)) : 0;
   const rows = [
     el('div', { class: 'hc-row' }, [el('span', { text: '學員' }), el('b', { text: n + (c.limit ? ' ／ ' + c.limit : '') + ' 人' })]),
@@ -1451,6 +1455,7 @@ function hcBlock(c) {
     el('div', { class: 'hc-grid' }, [
       el('div', { text: '報名 ' + c.reg + ' 人' }),
       el('div', { text: '補課 ' + c.makeup + ' 人' }),
+      c.comp ? el('div', { text: '同行 ' + c.comp + ' 人' }) : null,
     ]),
   ];
   if (c.rackets) rows.push(el('div', { class: 'hc-row' }, [el('span', { text: '🏓 借球拍' }), el('b', { text: c.rackets + ' 支' })])); // v4.16
@@ -1466,7 +1471,7 @@ function renderSchedule(d) {
     emptyText: '這個月沒有你授課的課堂',
     dayText: (its) => { // v4.14：日期下方顯示學員人數（今天以後）
       const cs = its.filter((x) => x.hc);
-      return cs.length ? cs.reduce((t, x) => t + x.hc.reg + x.hc.makeup, 0) + ' 人' : '';
+      return cs.length ? cs.reduce((t, x) => t + x.hc.reg + x.hc.makeup + (x.hc.comp || 0), 0) + ' 人' : '';
     },
     onMonth: (m) => { app.schedState.day = ''; openSchedule(m); },
     itemNode: (s) => {
@@ -1551,12 +1556,15 @@ function renderRoster(sessionId, back, d) {
     data: formData,
     back: { label: '回到課堂學員', fn: reopen, returnTo: 'roster' },
   });
-  $('r_count').textContent = '學員 ' + d.students.length + ' 人' + (d.students.length ? '・點名字展開紀錄' : '');
+  const comps = d.companions || []; // v4.29：同行訂單
+  const compN = comps.reduce((t, c) => t + c.n, 0);
+  $('r_count').textContent = '學員 ' + d.students.length + ' 人' + (compN ? '＋同行 ' + compN + ' 人' : '') + (d.students.length ? '・點名字展開紀錄' : '');
+  renderCompList($('r_comp'), comps, '同行（營運登記，不在上面名單）');
   const box = $('r_students');
   // 換上新資料時保留已展開的學員
   const opened = new Set(Array.from(box.querySelectorAll('details[open]')).map((x) => x.dataset.id));
   box.innerHTML = '';
-  if (!d.students.length) box.appendChild(el('div', { class: 'empty', text: '這一堂目前沒有報名或出缺勤紀錄的學員' }));
+  if (!d.students.length && !compN) box.appendChild(el('div', { class: 'empty', text: '這一堂目前沒有報名或出缺勤紀錄的學員' }));
   d.students.forEach((st) => {
     const card = studentCard(st, d.noteCount, canWrite ? () => toJournal(st.id) : null);
     if (opened.has(st.id)) card.open = true;
@@ -1582,6 +1590,25 @@ function renderRoster(sessionId, back, d) {
   }
   setBack(back || null);
   show('viewRoster', '課堂學員');
+}
+
+/** v4.29：同行訂單（只看）：聯絡人＋人數＋借球拍 */
+function compText(c) {
+  return c.whole ? c.name + ' 一行共 ' + c.n + ' 人' : c.name + ' 的同行 ＋' + c.n + ' 人';
+}
+function renderCompList(box, comps, title) {
+  box.innerHTML = '';
+  if (!comps || !comps.length) return;
+  if (title) box.appendChild(el('div', { class: 'section-title', text: title }));
+  comps.forEach((c) => {
+    const pills = [el('span', { class: 'pill', text: '同行 ' + c.n + ' 人' })];
+    if (c.whole) pills.push(el('span', { class: 'pill grey', text: '聯絡人含在人數裡' }));
+    if (c.rackets) pills.push(el('span', { class: 'pill', text: '🏓 借球拍 ' + c.rackets + ' 支' }));
+    box.appendChild(el('div', { class: 'sc comp' }, [
+      el('div', { class: 'sc-top' }, [el('span', { class: 'sc-name', text: compText(c) })]),
+      el('div', { class: 'pills' }, pills),
+    ]));
+  });
 }
 
 function studentCard(st, noteCount, onWrite) {
@@ -1761,6 +1788,15 @@ function renderWalkin(w) {
   $('w_card').classList.toggle('hidden', !on);
   if (!on) return;
   $('w_hint').textContent = '不在上面名單、當天才來上課的人：填人數和實際收到的錢（每人 ' + walkinMoney(w.fee) + '）。收的現金算進「教練資料 → 應交與繳回」，要繳回公司；營運對帳確認後才算入帳。填錯可以刪掉重填。';
+  // v4.29：營運登記的同行訂單（只看；人數已算在課表人數裡，不要再登記成現場報名）
+  const wc = $('w_comp');
+  wc.innerHTML = '';
+  if (w.comps && w.comps.length) {
+    wc.appendChild(el('div', { class: 'hint', style: 'margin:0 0 6px', text: '營運已登記的同行（不用再登記現場報名；要改請找營運）：' }));
+    w.comps.forEach((c) => wc.appendChild(el('div', { class: 'att' }, [el('div', { class: 'att-top' }, [
+      el('span', { class: 'att-name', text: compText(c) + (c.rackets ? '・借球拍 ' + c.rackets + ' 支' : '') }), el('span', { class: 'hint', text: '同行' }),
+    ])])));
+  }
   const list = $('w_list');
   list.innerHTML = '';
   (w.list || []).forEach((x) => {
