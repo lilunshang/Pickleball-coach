@@ -665,7 +665,7 @@ const app = { idToken: '', page: 'profile', backTo: null, nav: 0, early: false }
 // v4.15：開啟計時 — 手機端各段花多久（從網頁開始載入算起，毫秒），開完頁後在背景回報一次（不擋畫面）
 //   伺服器 init 回傳 perf＝1 才回報（指令碼屬性 PERF_LOG＝off 可關閉）；送出類動作也回報來回時間
 // ================================================================
-const APP_VER = '4.23';
+const APP_VER = '4.36';
 const PERF = { t: {}, srv: {}, first: '', tok: 0, hop: 0, on: false, sent: false };
 function pmark(k) { try { if (!(k in PERF.t)) PERF.t[k] = Math.round(performance.now()); } catch (e) { /* 計時失敗不影響功能 */ } }
 function perfSend(item, x) {
@@ -711,8 +711,25 @@ function show(view, title) {
   if (title) { $('pageTitle').textContent = title; document.title = title + '｜理論上匹克球'; }
   window.scrollTo(0, 0);
 }
+// v4.35：手機返回鍵（業主 12/16：按返回直接跳回官方帳號）— 畫面上有「‹ 返回」的時候，手機返回鍵＝按那顆；沒有的時候才離開
+const NAV = { depth: 0, skip: 0, popping: false };
+window.addEventListener('popstate', () => {
+  if (NAV.skip > 0) { NAV.skip -= 1; return; }
+  if (NAV.depth < 1) return;
+  NAV.depth -= 1;
+  const fn = app.backTo;
+  if (!fn) return;
+  NAV.popping = true;
+  try { fn(); } finally { NAV.popping = false; }
+  if (app.backTo && NAV.depth < 1) { try { history.pushState({ nav: 1 }, ''); NAV.depth = 1; } catch (e) { /* 略過 */ } } // 上一頁自己也有返回
+});
 function setBack(fn) {
+  const had = !!app.backTo;
   app.backTo = fn;
+  try {
+    if (fn && !had && NAV.depth < 1) { history.pushState({ nav: 1 }, ''); NAV.depth = 1; }
+    else if (!fn && had && NAV.depth > 0 && !NAV.popping) { NAV.depth -= 1; NAV.skip += 1; history.back(); }
+  } catch (e) { /* 不能用瀏覽紀錄的環境：照舊 */ }
   $('btnBack').classList.toggle('hidden', !fn);
 }
 function showError(message, code) {
@@ -790,6 +807,9 @@ const store = {
       return v && Date.now() - v.t < (maxAgeMs || 7 * 864e5) ? v.d : null;
     } catch (e) { return null; }
   },
+  time(k) { // v4.36：這一筆是什麼時候存的（沒有＝0）
+    try { const v = JSON.parse(localStorage.getItem(LS + k) || 'null'); return v && v.t ? v.t : 0; } catch (e) { return 0; }
+  },
   set(k, d) {
     try { localStorage.setItem(LS + k, JSON.stringify({ t: Date.now(), d: d })); } catch (e) { /* 空間不足或無痕模式：略過 */ }
   },
@@ -811,8 +831,28 @@ function recall(key) {
 }
 
 // ---- v4.5：開頁一次 init（bundle）帶回所有選單頁 ----
+// ---- v4.36：伺服器快照 — 手機上沒有上次畫面、或上次畫面超過 30 分鐘 → 同時要一份「不讀試算表」的快照先畫 ----
+const QUICK_AFTER_MS = 30 * 60000;
+function startQuick() {
+  app.quick = null;
+  if (Date.now() - store.time('v:profile') < QUICK_AFTER_MS) return;
+  app.quick = callGas({ action: 'quick' }, 8000).then((q) => {
+    pmark('quick');
+    if (!q || !q.ok || !q.quick) return null;
+    if (!app.status) { app.status = q.status; syncTabbar(app.view); } // 分頁列先出現（完整資料到了會再對一次）
+    return q;
+  }, () => null);
+}
+/** 快照裡這一頁的資料（沒有 → null） */
+function quickPage(q, key) {
+  if (!q) return null;
+  if (key === 'profile') return Object.assign({}, q, { pages: null, quick: undefined });
+  const p = q.pages ? q.pages[key] : null;
+  return p && p.ok !== false ? p : null;
+}
 function startBoot() {
   pmark('send'); // v4.15
+  startQuick(); // v4.36
   app.boot = callGas({ action: 'init', bundle: true }).then((r) => {
     pmark('init'); // v4.15
     if (r && r.ok) {
@@ -936,10 +976,23 @@ async function view(key, payload, render) {
     setStale(false);
     show('viewLoading');
   }
+  // v4.36：完整資料還沒到之前，伺服器快照先到、又比手機上那份新 → 先畫快照（照樣標「更新中」、按鈕暫停）
+  let settled = false;
+  if (app.quick && app.boot && BUNDLE_KEYS.indexOf(key) >= 0) {
+    const localAt = snap ? store.time('v:' + key) : 0;
+    app.quick.then((q) => {
+      if (settled || nav !== app.nav || !q || !(q.snapAt > localAt)) return;
+      const d = quickPage(q, key);
+      if (!d) return;
+      try { setStale(true); render(d); if (PERF.first !== '上次畫面') { PERF.first = '伺服器快照'; pmark('paint'); } } catch (e) { /* 畫不出來就等完整資料 */ }
+    });
+  }
   let r;
   try {
     r = app.boot && BUNDLE_KEYS.indexOf(key) >= 0 ? await fromBoot(key, payload) : await callGas(payload); // v4.5
+    settled = true;
   } catch (e) {
+    settled = true;
     if (nav !== app.nav) return null;
     setStale(false);
     if (snap) { toast('連線不穩定，畫面是上次的資料'); document.body.classList.add('stale'); return null; }
